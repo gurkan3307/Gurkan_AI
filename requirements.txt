@@ -1,0 +1,40 @@
+# GURKAN AI - Requirements File
+# Auto-generated from import analysis
+# Date: 2026-11-21
+
+# ============================================
+# ZORUNLU PAKETLER
+# (Import edildi, try/except ImportError yok)
+# ============================================
+
+requests==2.34.2
+streamlit==1.66.0
+pandas==3.0.6
+pyarrow==26.0.0
+huggingface_hub==2.3.0
+sentence-transformers==6.2.0
+trafilatura==2.3.1
+edge-tts==7.3.1
+pillow==12.3.0
+SpeechRecognition==3.17.0
+
+# ============================================
+# OPSİYONEL PAKETLER
+# (try/except ImportError ile import edilmesi veya isteğe bağlı kullanım)
+# ============================================
+
+openai==3.35.1
+rapidocr_onnxruntime==1.4.4
+
+# ============================================
+# NOTLAR
+# ============================================
+
+# sentence-transformers 6.2.0: gurkan_bilgi.py ve indeksle_v2.py içinde kullanılıyor
+# Trait duyarlı model: sentence-transformers sadece bir kere listelenmiştir
+# edge-tts 7.3.1: subprocess ile ses/altyazı üretimi için hub dosyasında kullanılıyor
+# pillow 12.3.0: pip show ile doğrulandı
+# SpeechRecognition 3.17.0: pip show ile doğrulandı
+# requests 2.34.2: gurkan_bilgi.py, kaynak_cek.py, url_topla.py, gurkan_ai_bilgi_uret_v7_7_2.py içinde kullanılıyor
+# pyarrow 26.0.0: gurkan_ai_bilgi_uret_v7_7_2.py içinde pyarrow.parquet kullanımı
+# huggingface_hub 2.3.0: gurkan_ai_bilgi_uret_v7_7_2.py içinde huggingface_hub importı
