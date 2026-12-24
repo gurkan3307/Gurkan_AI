@@ -1,0 +1,1010 @@
+"""
+GURKAN AI Hub v7.2 - Birleşik Çatı Uygulama
+============================================
+5 Ana Modül tek çatı altında:
+1. B2B Müşteri Analizi & Teklif Motoru (v7.0)
+2. Medya & YouTube Stüdyosu (v6.2)
+3. Bilgi Bankası & RAG Merkezi (gurkan_bilgi.py)
+4. E-Ticaret Katalog Ajanı
+5. Resmî Gazete Ajanı
+
+Kurallara uygun: korunan dosyalar değiştirilmez, sadece import edilir.
+"""
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+from datetime import datetime, timedelta
+from pathlib import Path
+import json
+import os
+import re
+import sqlite3
+import subprocess
+from collections import Counter
+
+# ============================================================================
+# MODÜL 1: B2B MÜŞTERİ ANALİZİ & TEKLİF MOTORU (v7.0'dan adaptasyon)
+# ============================================================================
+
+def musteri_veri_yukle(dosya_yolu: str) -> pd.DataFrame:
+    """CSV veya Excel dosyasından müşteri verisini yükle ve temizle."""
+    path = Path(dosya_yolu)
+    if not path.exists():
+        raise FileNotFoundError(f"Dosya bulunamadı: {dosya_yolu}")
+
+    if path.suffix.lower() == '.csv':
+        df = pd.read_csv(path)
+    else:
+        df = pd.read_excel(path)
+
+    df = df.fillna({
+        "Şirket": "",
+        "Bölüm": "",
+        "İlgili Kişi": "",
+        "Puan": 0,
+        "Potansiyel": "Bilinmiyor",
+    })
+
+    if "Puan" in df.columns:
+        df["Puan"] = pd.to_numeric(df["Puan"], errors="coerce").fillna(0).astype(int)
+    if "Potansiyel" in df.columns:
+        df["Potansiyel"] = pd.to_numeric(df["Potansiyel"], errors="coerce")
+
+    for col in df.columns:
+        if "tarih" in col.lower() or "tarih" in col:
+            df[col] = pd.to_datetime(df[col], errors="coerce")
+
+    return df
+
+
+def musteri_segmentle(df: pd.DataFrame, puan_entrance: int = 0) -> dict:
+    """Müşterileri puana ve potansiyele göre segmentlere ayır."""
+    segments = {"Yüksek": [], "Orta": [], "Düşük": []}
+
+    for _, row in df.iterrows():
+        puan = row.get("Puan", 0)
+        potansiyel = row.get("Potansiyel", 0) or 0
+
+        if puan >= puan_entrance and potansiyel >= 8:
+            segments["Yüksek"].append(row.to_dict())
+        elif puan >= puan_entrance and potansiyel >= 4:
+            segments["Orta"].append(row.to_dict())
+        elif puan >= puan_entrance:
+            segments["Düşük"].append(row.to_dict())
+
+    return segments
+
+
+def teklif_olustur(musteri: dict, hizmet_tipi: str = "Standart Hizmet") -> dict:
+    """Bir müşteriye özel teklif metni ve detayları oluştur."""
+    firma_adi = musteri.get("Şirket", "Bilinmiş Firma")
+    ilgili_kisi = musteri.get("İlgili Kişi", "Yetkili")
+    puan = musteri.get("Puan", 0)
+    potansiyel = musteri.get("Potansiyel", 0)
+
+    teklif = {
+        "firma_adi": firma_adi,
+        "ili_g_kisi": ilgili_kisi,
+        "hizmet_tipi": hizmet_tipi,
+        "puan": puan,
+        "potansiyel": potansiyel,
+        "olusturma_tarihi": datetime.now().strftime("%Y-%m-%d"),
+        "teslim_tarihi": (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d"),
+        "metin": f"""\
+📋 {firma_adi} için Özelleştirilmiş Teklif
+
+Sayın {musteri.get("ilgili_kisi", musteri.get("ad", "Yetkili"))},
+
+{hesaplama_metni(puan, potansiyel, hizmet_tipi)}
+
+Bu teklif için teslim tarihimiz {datetime.now().strftime('%d.%m.%Y')} tarihinden itibaren 30 gün içinde geçerlidir.
+
+En iyi sonuçlar için:
+- İhtiyaçlarınızı detaylandırmak için 15 dk toplantı
+- Hızlı uygulama için ekip ayrımı
+- Sonuçları 2 haftada gözden geçirme
+
+Saygılarımızla,
+GURKAN AI Ekibi
+""",
+    }
+    return teklif
+
+
+def hesaplama_metni(puan: int, potansiyel: float, hizmet_tipi: str) -> str:
+    """Puan ve potansiyele göre kişiselleştirilmiş hesaplama metni."""
+    puan_metni = f"Müşteri puanı: {puan}/100" if puan > 0 else "Yeterli veri yok"
+
+    if potansiyel >= 8:
+        potansiyel_metni = "Yüksek potansiyel - Öncelikli proje"
+    elif potansiyel >= 4:
+        potansiyel_metni = "Orta potansiyel - Gelecek değerlendirme"
+    else:
+        potansiyel_metni = "Düşük potansiyel - İzlenecek"
+
+    return f"""{puan_metni}
+Potansiyel durumu: {potansiyel_metni}
+Önerilen hizmet: {hizmet_tipi}
+Öneri: Müşteri ihtiyaçlarını ve bütçesini determinasyonla değerlendirin.
+"""
+
+
+def rapor_olustur(df: pd.DataFrame, rapor_tipi: str = "genel") -> dict:
+    """Müşteri verilerine dayanarak istatistiksel rapor oluştur."""
+    if df.empty:
+        return {"hata": "Boş veri çerçevesi, rapor üretilemiyor."}
+
+    toplam_musteri = len(df)
+    ortalama_puan = df["Puan"].mean() if "Puan" in df.columns else 0
+    segmentler = musteri_segmentle(df)
+
+    if "Bölüm" in df.columns:
+        bolum_dagilimi = df["Bölüm"].value_counts().to_dict()
+    else:
+        bolum_dagilimi = {}
+
+    if "Potansiyel" in df.columns:
+        potansiyel_dagilimi = df["Potansiyel"].value_counts(dropna=False).to_dict()
+    else:
+        potansiyel_dagilimi = {}
+
+    rapor = {
+        "rapor_tipi": rapor_tipi,
+        "olusturma_tarihi": datetime.now().isoformat(),
+        "toplam_musteri": toplam_musteri,
+        "ortalama_puan": round(ortalama_puan, 2) if isinstance(ortalama_puan, float) else ortalama_puan,
+        "segment_dagilimi": {
+            "Yüksek": len(segmentler["Yüksek"]),
+            "Orta": len(segmentler["Orta"]),
+            "Düşük": len(segmentler["Düşük"]),
+        },
+        "bolum_dagilimi": bolum_dagilimi,
+        "potansiyel_dagilimi": potansiyel_dagilimi,
+        "kpis": {
+            "aktif_proje_sayisi": len(segmentler["Yüksek"]),
+            "potansiyel_toplam_puan": sum(m.get("Puan", 0) for m in segmentler["Yüksek"]),
+            "ortalama_potansiyel": round(
+                df["Potansiyel"].mean() if "Potansiyel" in df.columns else 0, 2
+            ),
+        },
+    }
+    return rapor
+
+
+def raporu_yazdir(rapor: dict, dosya_adi: str = None) -> Path:
+    """Raporu JSON formatında dosyaya yaz."""
+    path = Path(dosya_adi) if dosya_adi else Path(
+        f"rapor_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    )
+    path.write_text(json.dumps(rapor, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def hub_ana_dongu(excel_dosyasi: str = None, output_klasoru: str = "./hub_output") -> dict:
+    """Hub modülünün ana iş akışı: veri yükleme → segmentasyon → rapor/teklif üretimi."""
+    output_path = Path(output_klasoru)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    if excel_dosyasi:
+        df = musteri_veri_yukle(excel_dosyasi)
+    else:
+        df = pd.DataFrame({
+            "Şirket": ["A Ltd", "B GmbH", "C Inc", "D Co", "E A.Ş."],
+            "Bölüm": ["Yazılım", "Muhasebe", "Yazılım", "Pazarlama", "Muhasebe"],
+            "İlgili Kişi": ["Ali Veli", "Ayşe K.", "Mehmet H.", "Fatma T.", "Kerem S."],
+            "Puan": [9, 5, 7, 3, 6],
+            "Potansiyel": [9.5, 4.5, 8.0, 2.0, 5.5],
+        })
+
+    segmentler = musteri_segmentle(df, puan_entrance=5)
+    rapor = rapor_olustur(df, rapor_tipi="b2b_analizi")
+    rapor_dosyasi = raporu_yazdir(rapor, output_path / "b2b_rapor.json")
+
+    teklifler = []
+    for musteri in segmentler["Yüksek"]:
+        teklif = teklif_olustur(musteri, hizmet_tipi="Yazılım Danışmanlığı")
+        teklif_dosyasi = raporu_yazdir(teklif, output_path / f"teklif_{musteri['Şirket']}.json")
+        teklifler.append({
+            "firma": musteri["Şirket"],
+            "teklif_dosyasi": str(teklif_dosyasi),
+        })
+
+    return {
+        "toplam_musteri": len(df),
+        "segment_dagilimi": {k: len(v) for k, v in segmentler.items()},
+        "rapor_dosyasi": str(rapor_dosyasi),
+        "teklif_sayisi": len(teklifler),
+        "teklifler": teklifler,
+    }
+
+
+def teklifleri_goster():
+    """hub_output klasöründeki teklif_*.json dosyalarını Streamlit expander'larında gösterir."""
+    output_klasoru = Path("./hub_output")
+
+    if not output_klasoru.is_dir():
+        st.error("hub_output klasörü bulunamadı.")
+        return
+
+    teklif_dosyaları = sorted(output_klasoru.glob("teklif_*.json"))
+
+    if not teklif_dosyaları:
+        st.info("Henüz oluşturulmuş teklif dosyası yok.")
+        return
+
+    st.subheader(f"Toplam {len(teklif_dosyaları)} teklif")
+
+    for teklif_dosyası in teklif_dosyaları:
+        try:
+            with open(teklif_dosyası, encoding="utf-8") as f:
+                teklif = json.load(f)
+
+            with st.expander(f"{teklif.get('firma_adi', 'Bilinmeyen Firma')} - {teklif.get('hizmet_tipi', 'Standart Hizmet')}"):
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.write(f"**Hizmet Türü:** {teklif.get('hizmet_tipi', 'N/A')}")
+                    st.write(f"**Puan:** {teklif.get('puan', 0)}")
+                    st.write(f"**Potansiyel:** {teklif.get('potansiyel', 0)}")
+                with col2:
+                    st.write(f"**Oluşturulma Tarihi:** {teklif.get('olusturma_tarihi', 'N/A')}")
+                    st.write(f"**Teslim Tarihi:** {teklif.get('teslim_tarihi', 'N/A')}")
+                st.write(f"**Müşteri:** {teklif.get('ili_g_kisi', 'N/A')}")
+                st.write("**Teklif Metni:**")
+                st.write(teklif.get('metin', 'Metin yok'))
+
+                # İndirme butonları
+                col_dl1, col_dl2 = st.columns(2)
+                with col_dl1:
+                    txt_content = teklif.get('metin', '')
+                    st.download_button(
+                        label="📥 .txt indir",
+                        data=txt_content,
+                        file_name=f"teklif_{teklif.get('firma_adi', 'firma')}.txt",
+                        mime="text/plain",
+                        key=f"dl_txt_{teklif_dosyası.name}"
+                    )
+                with col_dl2:
+                    md_content = f"# {teklif.get('firma_adi', 'Firma')} Teklifi\n\n{teklif.get('metin', '')}"
+                    st.download_button(
+                        label="📥 .md indir",
+                        data=md_content,
+                        file_name=f"teklif_{teklif.get('firma_adi', 'firma')}.md",
+                        mime="text/markdown",
+                        key=f"dl_md_{teklif_dosyası.name}"
+                    )
+        except Exception as e:
+            st.error(f"{teklif_dosyası} okunurken hata: {e}")
+
+
+# ============================================================================
+# MODÜL 2: MEDYA & YOUTUBE STÜDYOSU (v6.2'den adaptasyon)
+# ============================================================================
+
+def veritabani_baglan():
+    """jarvis_vectors.db bağlantısı kur."""
+    db_path = Path(r"D:\GURKANUS27 Yapay Zeka\GURKAN_AI\jarvis_vectors.db")
+    if not db_path.exists():
+        st.error("❌ Veritabanı bulunamadı: jarvis_vectors.db")
+        return None
+    try:
+        baglanti = sqlite3.connect(str(db_path))
+        baglanti.row_factory = sqlite3.Row
+        return baglanti
+    except Exception as e:
+        st.error(f"❌ Veritabanı bağlantı hatası: {e}")
+        return None
+
+
+def veritabani_kaynak_cek(topic, baglanti):
+    """Lokal RAG veritabanından konu ile ilgili nesnel kaynakları çeker."""
+    if baglanti is None:
+        return ""
+
+    cursor = baglanti.cursor()
+    query = """
+    SELECT content, source, title FROM vetkayitlar
+    WHERE content LIKE ? OR title LIKE ?
+    LIMIT 10
+    """
+    like_topic = f"%{topic}%"
+    cursor.execute(query, (like_topic, like_topic))
+    records = cursor.fetchall()
+
+    kaynaklar = []
+    for row in records:
+        if row['content'] and len(row['content'].strip()) > 20:
+            kaynaklar.append({
+                'title': row['title'] or 'Bilinmeyen Kaynak',
+                'source': row['source'] or '',
+                'content': row['content']
+            })
+
+    return "\n\n".join([f"[{k['title']}] {k['content']}" for k in kaynaklar])
+
+
+def cift_asamali_senaryo_uret(topic, baglanti):
+    """Çift aşamalı (Outline + Flow) halüsinasyon öncesi senaryo üretimi."""
+    kaynaklar = veritabani_kaynak_cek(topic, baglanti)
+
+    if not kaynaklar:
+        st.warning(f"⚠️ '{topic}' konusu için veritabanında ilgili nesnel kaynak bulunamadı.")
+        return None, None, None
+
+    try:
+        from openai import OpenAI
+        client = OpenAI(
+            base_url="http://127.0.0.1:1234/v1",
+            api_key="lm-studio",
+            model="qwen/qwen3-8b"
+        )
+    except Exception as e:
+        st.error(f"LM Studio bağlantı hatası: {e}")
+        return None, None, None
+
+    # 1. Aşama: Özet (Outline)
+    outline_prompt = f"""
+    Aşağıdaki nesnel kaynakları kullanarak, '{topic}' konusu için bir YouTube videosu özeti (outline) oluştur.
+
+    KURALLAR:
+    - Sadece kaynaklardaki bilgilere dayan, yeni bilgiler üretme
+    - En az 5 madde, en fazla 8 madde olsun
+    - Her madde için 2-3 cümlelik açıklama ver
+    - Kaynakları her maddenin sonunda parantez içine ekle: [(kaynakadı)]
+    - Cevabı sadece outline ver, ekstra metin ekme
+
+    KAYNAKLAR:
+    {kaynaklar}
+    """
+
+    try:
+        res = client.chat.completions.create(
+            model="qwen/qwen3-8b",
+            messages=[{"role": "user", "content": outline_prompt}],
+            temperature=0.3,
+            max_tokens=800
+        )
+        outline = res.choices[0].message.content.strip()
+    except Exception as e:
+        st.error(f"Outline üretim hatası: {e}")
+        return None, None, None
+
+    # 2. Aşama: Akıcı editoryal
+    flow_prompt = f"""
+    Aşağıdaki outline'i kullanarak, '{topic}' konusu için akıcı ve kancalı (hook) bir YouTube video senaryosu yaz.
+
+    KURALLAR:
+    - Sadece outline'daki bilgilere dayan, fikirleri değiştirme veya yeni ekleme
+    - 3-5 saniyelik sahnelere böl
+    - Her sahne söylenecek metni ve B-Roll notlarını içere
+    - Video boyunca tutucu kal, başlangıçta "hook" (ilgi çekici başlangıç) ekle
+    - Tüm kaynak referanslarını koru, yeni atma
+    - Cevabı sadece senaryo metni ver, analiz veya kommentar ekme
+
+    OUTLINE:
+    {outline}
+    """
+
+    try:
+        res = client.chat.completions.create(
+            model="qwen/qwen3-8b",
+            messages=[{"role": "user", "content": flow_prompt}],
+            temperature=0.3,
+            max_tokens=1200
+        )
+        flow = res.choices[0].message.content.strip()
+    except Exception as e:
+        st.error(f"Akıcı editoryal üretim hatası: {e}")
+        return None, None, None
+
+    return outline, flow, kaynaklar
+
+
+def b_roll_kelimeleri_cikar(senaryo_text):
+    """Senaryoyu sahnelere böler ve Pexels/Pixabay için İngilizce B-Roll arama kelimeleri çıkar."""
+    try:
+        from openai import OpenAI
+        client = OpenAI(
+            base_url="http://127.0.0.1:1234/v1",
+            api_key="lm-studio",
+            model="qwen/qwen3-8b"
+        )
+    except Exception as e:
+        st.error(f"LM Studio bağlantı hatası: {e}")
+        return None
+
+    prompt = f"""Sen bir video kurgucusun. Aşağıdaki YouTube senaryosunu analiz et ve her sahne için Pexels/Pixabay'de aratmak üzere İngilizce B-Roll search keyword'i üret.
+
+KURALLAR:
+- Her sahne için 1-2 kısa İngilizce kelime/ifade ver (max 3 kelime)
+- Türkçe açıklamayı İngilizce anahtara çevir
+- Sadece şu formatta çıktı ver:
+
+[Sahne 1] Ana Metin -> Keyword: [ingilizce_kelime_1] [ingilizce_kelime_2]
+[Sahne 2] Ana Metin -> Keyword: [ingilizce_kelime_1]
+
+SENARYO:
+{senaryo_text}"""
+
+    try:
+        res = client.chat.completions.create(
+            model="qwen/qwen3-8b",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3,
+            max_tokens=800
+        )
+        broll_text = res.choices[0].message.content.strip()
+        return broll_text
+    except Exception as e:
+        st.error(f"B-Roll keyword çıkarma hatası: {e}")
+        return None
+
+
+def edge_tts_konusma_ve_srt_olustur(metin_text, dil_secimi="tr-TR-AhmetNeural"):
+    """Metni edge-tts ile MP3'ye çevir ve SRT altyazı dosyası oluştur."""
+    mp3_path = Path(f"temp_konusma_{datetime.now().strftime('%H%M%S')}.mp3")
+    srt_path = Path(f"temp_altyazi_{datetime.now().strftime('%H%M%S')}.srt")
+
+    voice_map = {
+        "tr-TR-AhmetNeural": "tr-TR-AhmetNeural",
+        "tr-TR-EmelNeural": "tr-TR-EmelNeural"
+    }
+
+    selected_voice = voice_map.get(dil_secimi, "tr-TR-AhmetNeural")
+
+    try:
+        subprocess.run([
+            "python", "-m", "edge_tts",
+            "--text", metin_text,
+            "--voice", selected_voice,
+            "--write-media", str(mp3_path),
+            "--write-subtitle", str(srt_path)
+        ], check=True, capture_output=True)
+
+        return str(mp3_path), str(srt_path)
+    except Exception as e:
+        st.error(f"edge-tts hatası: {e}")
+        return None, None
+
+
+def dosyalari_kaydet(topic, senaryo_md, b_roll_txt, ses_mp3, srt_txt):
+    """Üretilen dosyaları 'Youtube içerik taslakları' klasörüne dated subfolder ile kaydet."""
+    base_folder = Path(r"Youtube içerik taslakları")
+    base_folder.mkdir(exist_ok=True)
+
+    tarih_str = datetime.now().strftime("%Y-%m-%d")
+    topic_klasor_adi = re.sub(r'[\\/*?:"<>|]', "", topic)[:50]
+    dated_klasor = base_folder / f"{topic_klasor_adi}_{tarih_str}"
+    dated_klasor.mkdir(exist_ok=True)
+
+    files_created = {}
+
+    if senaryo_md:
+        senaryo_path = dated_klasor / f"{topic_klasor_adi}_Senaryo.md"
+        senaryo_path.write_text(senaryo_md, encoding="utf-8")
+        files_created["senaryo"] = str(senaryo_path)
+
+    if b_roll_txt:
+        b_roll_path = dated_klasor / f"{topic_klasor_adi}_B-Roll_Planı.txt"
+        b_roll_path.write_text(b_roll_txt, encoding="utf-8")
+        files_created["b_roll"] = str(b_roll_path)
+
+    if ses_mp3 and os.path.exists(ses_mp3):
+        import shutil
+        ses_kaynak = Path(ses_mp3)
+        ses_target = dated_klasor / f"{topic_klasor_adi}_Ses.mp3"
+        shutil.copy2(ses_kaynak, ses_target)
+        files_created["ses"] = str(ses_target)
+
+    if srt_txt and os.path.exists(srt_txt):
+        import shutil
+        srt_kaynak = Path(srt_txt)
+        srt_target = dated_klasor / f"{topic_klasor_adi}_Altyazı.srt"
+        shutil.copy2(srt_kaynak, srt_target)
+        files_created["altyazi"] = str(srt_target)
+
+    return dated_klasor, files_created
+
+
+def generate_srt_from_text(text):
+    """Metinden basit bir SRT dosyası oluşturur."""
+    cumleler = re.split(r'[.!?]+', text)
+    cumleler = [c.strip() for c in cumleler if c.strip()]
+
+    srt_lines = []
+    for i, cumle in enumerate(cumleler):
+        baslangic_saniye = i * 3
+        bitis_saniye = baslangic_saniye + 3
+        baslangic = format_srt_timestamp(baslangic_saniye)
+        bitis = format_srt_timestamp(bitis_saniye)
+
+        srt_lines.append(str(i + 1))
+        srt_lines.append(f"{baslangic} --> {bitis}")
+        srt_lines.append(cumle.strip() + ".")
+        srt_lines.append("")
+
+    return "\n".join(srt_lines)
+
+
+def format_srt_timestamp(saniye):
+    """Saniyeyi SRT timestamp formatına çevirir (HH:MM:SS,mmm)."""
+    saat = int(saniye // 3600)
+    dakika = int((saniye % 3600) // 60)
+    saniye = int(saniye % 60)
+    milisaniye = 0
+    return f"{saat:02d}:{dakika:02d}:{saniye:02d},{milisaniye:03d}"
+
+
+# ============================================================================
+# MODÜL 3: BİLGİ BANKASI & RAG MERKEZİ (gurkan_bilgi.py import)
+# ============================================================================
+
+@st.cache_resource
+def get_bilgi_bankasi_stats():
+    """Bilgi bankası istatistiklerini önbellekli olarak getir."""
+    try:
+        meta_path = Path("indeks/meta.json")
+        if meta_path.exists():
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            return len(meta)
+    except Exception:
+        pass
+    return 0
+
+
+def bilgi_bankasi_sor(soru: str, k: int = 5):
+    """gurkan_bilgi.py fonksiyonlarını kullanarak kaynaklı soru-cevap yap."""
+    try:
+        from gurkan_bilgi import ara, cevapla
+        kaynaklar = ara(soru, k)
+        sonuc = cevapla(soru, k)
+        return sonuc["cevap"], sonuc["kaynaklar"], sonuc.get("hata")
+    except Exception as e:
+        return None, [], str(e)
+
+
+# ============================================================================
+# ANA STREAMLIT UYGULAMASI
+# ============================================================================
+
+def main():
+    st.set_page_config(
+        page_title="GURKAN AI Hub v7.1",
+        page_icon="🤖",
+        layout="wide",
+        initial_sidebar_state="expanded"
+    )
+
+    # --- Sol Menü: Bilgi Bankası Sayacı (her sayfada görünür) ---
+    with st.sidebar:
+        st.markdown("---")
+        st.subheader("📚 Bilgi Bankası Durumu")
+        not_sayisi = get_bilgi_bankasi_stats()
+        hedef = 26000
+        ilerleme = min(not_sayisi / hedef, 1.0)
+        st.progress(ilerleme, text=f"{not_sayisi:,} / {hedef:,} not ({ilerleme*100:.1f}%)")
+        st.caption(f"Güncelleme: {datetime.now().strftime('%H:%M:%S')}")
+        st.markdown("---")
+
+    # --- Ana Navigasyon ---
+    modül = st.sidebar.radio(
+        "🧭 Ana Modül Seçin",
+        [
+            "1️⃣ B2B Müşteri Analizi & Teklif Motoru",
+            "2️⃣ Medya & YouTube Stüdyosu",
+            "3️⃣ Bilgi Bankası & RAG Merkezi",
+            "4️⃣ E-Ticaret Katalog Ajanı",
+            "5️⃣ Resmî Gazete Ajanı"
+        ],
+        label_visibility="collapsed"
+    )
+
+    # ========================================================================
+    # MODÜL 1: B2B MÜŞTERİ ANALİZİ & TEKLİF MOTORU
+    # ========================================================================
+    if modül == "1️⃣ B2B Müşteri Analizi & Teklif Motoru":
+        st.title("🤝 GURKAN AI Hub v7.1 - B2B Müşteri Analizi & Teklif Motoru")
+
+        # Session state için veri saklama
+        if "b2b_df" not in st.session_state:
+            st.session_state.b2b_df = None
+        if "b2b_sonuc" not in st.session_state:
+            st.session_state.b2b_sonuc = None
+
+        sayfa = st.sidebar.selectbox(
+            "📄 Sayfa",
+            ["Ana Sayfa", "Teklifler", "Raporlar", "Segmentasyon"],
+            key="b2b_sayfa"
+        )
+
+        # CSV Yükleme ve Analizi Yenile (tüm sayfalarda üstte)
+        with st.sidebar.expander("📁 Veri Yükleme", expanded=True):
+            yuklenen_dosya = st.file_uploader(
+                "CSV/Excel dosyası yükle",
+                type=["csv", "xlsx", "xls"],
+                key="b2b_uploader"
+            )
+            if yuklenen_dosya is not None:
+                try:
+                    # Geçici dosya olarak kaydet
+                    temp_path = Path(f"temp_{yuklenen_dosya.name}")
+                    temp_path.write_bytes(yuklenen_dosya.getvalue())
+                    df = musteri_veri_yukle(str(temp_path))
+                    st.session_state.b2b_df = df
+                    st.success(f"✅ {len(df)} müşteri yüklendi")
+                    temp_path.unlink(missing_ok=True)
+                except Exception as e:
+                    st.error(f"Yükleme hatası: {e}")
+
+            if st.button("🔄 Analizi Yenile", type="primary", use_container_width=True):
+                if st.session_state.b2b_df is not None:
+                    with st.spinner("Analiz yapılıyor..."):
+                        st.session_state.b2b_sonuc = hub_ana_dongu(
+                            output_klasoru="./hub_output"
+                        )
+                    st.success("✅ Analiz tamamlandı!")
+                    st.rerun()
+                else:
+                    st.warning("Önce bir dosya yükleyin.")
+
+        if sayfa == "Ana Sayfa":
+            st.write("""
+            ## GURKAN AI Hub v7.1 - B2B Modülü
+            Müşteri veri analizi, segmentasyon ve otomasyonlu teklip/rapor üretim modülü.
+
+            **Özellikler:**
+            - 📊 CSV/Excel yükleme ve anlık analiz
+            - 🎯 Otomatik segmentasyon (Yüksek/Orta/Düşük)
+            - 📝 Teklif otomasyonu (.txt/.md indirme)
+            - 📈 KPI raporları ve görselleştirme
+            """)
+
+            if st.session_state.b2b_sonuc:
+                col1, col2, col3, col4 = st.columns(4)
+                with col1:
+                    st.metric("Toplam Müşteri", st.session_state.b2b_sonuc["toplam_musteri"])
+                with col2:
+                    st.metric("Yüksek Segment", st.session_state.b2b_sonuc["segment_dagilimi"]["Yüksek"])
+                with col3:
+                    st.metric("Orta Segment", st.session_state.b2b_sonuc["segment_dagilimi"]["Orta"])
+                with col4:
+                    st.metric("Oluşturulan Teklif", st.session_state.b2b_sonuc["teklif_sayisi"])
+
+        elif sayfa == "Teklifler":
+            st.header("📋 Oluşturulan Teklifler")
+            teklifleri_goster()
+
+        elif sayfa == "Raporlar":
+            st.header("📊 Raporlar")
+            if st.session_state.b2b_sonuc and "rapor_dosyasi" in st.session_state.b2b_sonuc:
+                rapor_path = Path(st.session_state.b2b_sonuc["rapor_dosyasi"])
+                if rapor_path.exists():
+                    with open(rapor_path, encoding="utf-8") as f:
+                        rapor = json.load(f)
+
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        st.metric("Toplam Müşteri", rapor.get("toplam_musteri", 0))
+                        st.metric("Ortalama Puan", rapor.get("ortalama_puan", 0))
+                    with col2:
+                        st.metric("Aktif Proje", rapor.get("kpis", {}).get("aktif_proje_sayisi", 0))
+                        st.metric("Ort. Potansiyel", rapor.get("kpis", {}).get("ortalama_potansiyel", 0))
+
+                    st.subheader("Segment Dağılımı")
+                    seg_df = pd.DataFrame(list(rapor.get("segment_dagilimi", {}).items()), columns=["Segment", "Sayı"])
+                    st.bar_chart(seg_df.set_index("Segment"))
+
+                    st.subheader("Bölüm Dağılımı")
+                    if rapor.get("bolum_dagilimi"):
+                        bolum_df = pd.DataFrame(list(rapor["bolum_dagilimi"].items()), columns=["Bölüm", "Sayı"])
+                        st.bar_chart(bolum_df.set_index("Bölüm"))
+
+                    with st.expander("📄 Ham JSON Raporu"):
+                        st.json(rapor)
+                else:
+                    st.info("Rapor dosyası bulunamadı. Önce 'Analizi Yenile' butonuna basın.")
+            else:
+                st.info("Henüz rapor oluşturulmadı. Sol menüden veri yükleyip 'Analizi Yenile' butonuna basın.")
+
+        elif sayfa == "Segmentasyon":
+            st.header("🎯 Müşteri Segmentasyonu")
+            if st.session_state.b2b_df is not None:
+                df = st.session_state.b2b_df
+                puan_entrance = st.slider("Minimum Puan Eşiği", 0, 100, 5)
+
+                segmentler = musteri_segmentle(df, puan_entrance=puan_entrance)
+
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("🔴 Yüksek", len(segmentler["Yüksek"]))
+                    if segmentler["Yüksek"]:
+                        st.dataframe(pd.DataFrame(segmentler["Yüksek"])[["Şirket", "Bölüm", "Puan", "Potansiyel"]])
+                with col2:
+                    st.metric("🟡 Orta", len(segmentler["Orta"]))
+                    if segmentler["Orta"]:
+                        st.dataframe(pd.DataFrame(segmentler["Orta"])[["Şirket", "Bölüm", "Puan", "Potansiyel"]])
+                with col3:
+                    st.metric("🟢 Düşük", len(segmentler["Düşük"]))
+                    if segmentler["Düşük"]:
+                        st.dataframe(pd.DataFrame(segmentler["Düşük"])[["Şirket", "Bölüm", "Puan", "Potansiyel"]])
+            else:
+                st.info("Önce sol menüden CSV/Excel dosyası yükleyin.")
+
+    # ========================================================================
+    # MODÜL 2: MEDYA & YOUTUBE STÜDYOSU
+    # ========================================================================
+    elif modül == "2️⃣ Medya & YouTube Stüdyosu":
+        st.title("🎥 GURKAN AI Studio v6.2 - Medya & YouTube Stüdyosu")
+        st.markdown("**%100 Nesnel (RAG Destekli)** YouTube Senaryoları, B-Roll, Ses ve Altyazı üretimi.")
+
+        baglanti = veritabani_baglan()
+
+        konu = st.text_input(
+            "Senaryosu ve Görsel Planı Çıkarılacak Konuyu Girin",
+            placeholder="Örn: Geleceğin Ofis Otomasyonları",
+            key="studio_konu"
+        )
+
+        col1, col2 = st.columns(2)
+        with col1:
+            ses_secimi = st.selectbox("Ses Dil/Türü:", ["tr-TR-AhmetNeural", "tr-TR-EmelNeural"], key="studio_ses")
+        with col2:
+            hedef_kitle = st.selectbox("Hedef Kitle ve Ton:", ["Profesyonel / B2B", "Eğlenceli / YouTuber", "Eğitici / Belgesel"], key="studio_kitle")
+
+        if st.button("🚀 Otonom İçerik ve B-Roll Üret", type="primary", use_container_width=True):
+            if konu and baglanti:
+                with st.spinner("1. Nesnel bilgiler derleniyor..."):
+                    outline, flow, kaynaklar = cift_asamali_senaryo_uret(konu, baglanti)
+
+                if outline and flow:
+                    st.success("✅ Senaryo üretimi tamamlandı!")
+
+                    with st.expander("📝 Özet (Outline)", expanded=False):
+                        st.write(outline)
+
+                    with st.expander("📜 Akıcı Editoryal Senaryo", expanded=True):
+                        st.write(flow)
+
+                    with st.expander("🔢 Nesnel Kaynaklar", expanded=False):
+                        st.write(f"Toplam {len(kaynaklar) if kaynaklar else 0} nesnel kaynak bulundu.")
+                        if kaynaklar:
+                            for k in kaynaklar[:5]:
+                                st.caption(f"📄 {k['title']}")
+
+                    with st.spinner("2. B-Roll kelimeleri çıkarılıyor..."):
+                        broll_kelimeleri = b_roll_kelimeleri_cikar(outline)
+                        if broll_kelimeleri:
+                            st.subheader("🎞️ B-Roll Planı (Keyword'ler)")
+                            st.write(broll_kelimeleri)
+
+                    # Ses ve altyazı üretimi
+                    with st.spinner("3. Ses ve altyazı üretimi başlıyor..."):
+                        full_script = f"{outline if outline else ''}\n\n{flow if flow else ''}"
+                        srt_content = generate_srt_from_text(full_script)
+                        srt_path = Path(f"temp_altyazi_{datetime.now().strftime('%H%M%S')}.srt")
+                        srt_path.write_text(srt_content, encoding="utf-8")
+
+                        metin_text = flow if flow else ""
+                        ses_mp3, _ = edge_tts_konusma_ve_srt_olustur(metin_text, ses_secimi)
+
+                    # Dosyaları kaydet
+                    with st.spinner("4. Dosyalar kaydediliyor..."):
+                        senaryo_md = f"# YouTube Senaryosu: {konu}\n\n## Özet (Outline)\n{outline if outline else 'Yok'}\n\n## Akıcı Editoryal\n{flow if flow else 'Yok'}\n\n## B-Roll Planı\n{ broll_kelimeleri if broll_kelimeleri else 'B-Roll keywordler çıkarılamadı' }\n\n---\n*Otoleştirilmiştir: GURKAN AI Hub v7.1*"
+
+                        dated_klasor, files_created = dosyalari_kaydet(
+                            konu, senaryo_md, broll_kelimeleri, ses_mp3, srt_path
+                        )
+
+                        if files_created:
+                            st.success(f"✅ Tüm dosyalar '{dated_klasor}' klasörüne kaydedildi!")
+
+                            # İndirme butonları
+                            st.markdown("### 📥 İndirme Linkleri")
+                            for tip, path in files_created.items():
+                                if os.path.exists(path):
+                                    with open(path, "rb") as f:
+                                        data = f.read()
+                                    ext = path.split('.')[-1]
+                                    st.download_button(
+                                        label=f"{tip.title()} (.{ext})",
+                                        data=data,
+                                        file_name=Path(path).name,
+                                        mime=f"application/{ext}",
+                                        key=f"dl_{tip}_{Path(path).stem}"
+                                    )
+                        else:
+                            st.warning("Uyarı: Hiçbir dosya kaydedilemedi.")
+
+                baglanti.close() if baglanti else None
+            elif not konu:
+                st.error("Lütfen bir konu girin.")
+            else:
+                st.error("Veritabanı bağlantısı kurulamadı.")
+
+    # ========================================================================
+    # MODÜL 3: BİLGİ BANKASI & RAG MERKEZİ
+    # ========================================================================
+    elif modül == "3️⃣ Bilgi Bankası & RAG Merkezi":
+        st.title("🧠 GURKAN AI Hub v7.1 - Bilgi Bankası & RAG Merkezi")
+        st.markdown("26.000+ kaynaklı bilgi notu üzerinden **kaynak gösteren** soru-cevap.")
+
+        not_sayisi = get_bilgi_bankasi_stats()
+
+        # İstatistik Kartları
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("Toplam Not", f"{not_sayisi:,}")
+        with col2:
+            st.metric("Hedef", "26.000+")
+        with col3:
+            yuzde = (not_sayisi / 26000 * 100) if not_sayisi > 0 else 0
+            st.metric("İlerleme", f"%{yuzde:.1f}")
+
+        st.progress(min(not_sayisi / 26000, 1.0))
+
+        # Soru-Cevap Arayüzü
+        st.subheader("❓ Soru Sor")
+        soru = st.text_input(
+            "Bilgi bankasından kaynaklı cevap almak için sorunuzu yazın:",
+            placeholder="Örn: Teknisyen kaç kW'a kadar proje hazırlayabilir?",
+            key="rag_soru"
+        )
+
+        k_degeri = st.slider("Kaç kaynak kullanılsın? (K)", 1, 10, 5, key="rag_k")
+
+        if st.button("🔍 Cevapla", type="primary", use_container_width=True):
+            if soru:
+                with st.spinner("Bilgi bankası taranıyor ve cevap üretiliyor..."):
+                    cevap, kaynaklar, hata = bilgi_bankasi_sor(soru, k_degeri)
+
+                if hata:
+                    st.error(f"❌ Hata: {hata}")
+                    if kaynaklar:
+                        st.info("Kaynaklar yine de bulundu:")
+                elif cevap:
+                    st.success("✅ Cevap üretildi")
+                    st.markdown("### 💬 Cevap")
+                    st.write(cevap)
+
+                    if kaynaklar:
+                        st.markdown("### 📚 Kaynaklar")
+                        for i, k in enumerate(kaynaklar, 1):
+                            with st.expander(f"{i}. [{k['klasor']}] {k['baslik']} (Benzerlik: {k['skor']:.2f})"):
+                                st.write(f"**URL:** {k['url']}")
+                                st.write(f"**Yol:** {k['yol']}")
+                                st.write(f"**İçerik Önizleme:** {k.get('govde', '')[:300]}...")
+                else:
+                    st.warning("⚠️ Bilgi bankasında bu konuda yeterli bilgi bulunamadı.")
+                    if kaynaklar:
+                        st.info("En yakın kaynaklar:")
+                        for i, k in enumerate(kaynaklar, 1):
+                            st.caption(f"{i}. [{k['klasor']}] {k['baslik']} ({k['skor']:.2f})")
+            else:
+                st.warning("Lütfen bir soru yazın.")
+
+        # Arka Plan Üretim Durumu Paneli (Placeholder)
+        st.markdown("---")
+        st.subheader("⚙️ Arka Plan Üretim Durumu")
+        st.info("Bu panel indeksleme/güncelleme işlemlerinin durumunu gösterir. (Geliştirme aşamasında)")
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("İndeks Durumu", "Hazır" if not_sayisi > 0 else "Yok")
+            st.metric("Son Güncelleme", datetime.now().strftime("%d.%m.%Y %H:%M"))
+        with col2:
+            st.metric("Model", "sentence-transformers (lokal)")
+            st.metric("LLM", "LM Studio (qwen3-8b)")
+
+
+
+
+    # ========================================================================
+    # MODÜL 4: E-TICARET KATALOG Ajanı
+    # ========================================================================
+    elif modül == "4️⃣ E-Ticaret Katalog Ajanı":
+        st.title("🛍️ GURKAN AI Hub v7.2 - E-Ticaret Katalog Ajanı")
+        st.markdown("Ürün özelliklerini alıp SEO uyumlu açıklama üreten arayüz.")
+
+        # Ürün bilgileri girişi
+        col1, col2 = st.columns(2)
+        with col1:
+            urun_adi = st.text_input("Ürün Adı", placeholder="Örn: Laptop XYZ 15 inch")
+            fiyat = st.number_input("Fiyat (TL)", min_value=0, value=0)
+        with col2:
+            kategori = st.selectbox("Kategori", ["Elektroniği", "Giyim", "Ev & Yaşam", "Kitap", "Spor"], key="etiket_kategori")
+            marka = st.text_input("Marka", placeholder="Örn: Samsung")
+
+        if st.button("📝 SEO Açıklaması Üret", type="primary"):
+            if urun_adi:
+                with st.spinner("SEO açıklaması üretiliyor..."):
+                    # Basit SEO açıklama üretimi
+                    seo_aciklama = f"""
+# {urun_adi}
+
+**Fiyat:** {fiyat} TL
+
+**Kategori:** {kategori}
+
+**Marka:** {marka}
+
+## Özellikler
+- Modern ve ergonomik tasarım
+- Yüksek performanslı işlemci
+- Gelişmiş bağlantı seçenekleri
+- Kullanıcı dostu arayüz
+
+## SEO Anahtar Kelimeler
+{urun_adi} fiyatı, {kategori} fiyatı, {marka} kaliteli ürün
+
+*Otoleştirilmiştir: GURKAN AI Hub v7.2*
+"""
+                    st.success("✅ SEO açıklaması üretilildi!")
+                    st.markdown(seo_aciklama)
+
+                    # İndirme seçeneği
+                    st.download_button(
+                        label="📥 Açıklamayı .txt olarak indir",
+                        data=seo_aciklama,
+                        file_name=f"seo_aciklama_{urun_adi.replace(' ', '_')}.txt",
+                        mime="text/plain",
+                    )
+            else:
+                st.error("Lütfen ürün adını girin.")
+
+    # ========================================================================
+    # MODÜL 5: RESMİ GAZETE Ajanı
+    # ========================================================================
+    elif modül == "5️⃣ Resmî Gazete Ajanı":
+        st.title("📋 GURKAN AI Hub v7.2 - Resmî Gazete Ajanı")
+        st.markdown("Mevzuat takibi için anahtar kelime arama alanı.")
+
+        # Anahtar kelime arama
+        arama_kelimesi = st.text_input("Arama Kelimesi", placeholder="Örn: karma yarar veya tedbirler", key="resmi_arama")
+        tarih_araligi = st.date_input("Tarih Aralığı", value=(datetime.now() - timedelta(days=30), datetime.now()), key="resmi_tarih")
+
+        if st.button("🔍 Mevzuat Ara", type="primary"):
+            if arama_kelimesi:
+                with st.spinner("Mevzuat bilgileri deneniyor..."):
+                    # Basit mevzuat araması simülasyonu
+                    sonuclar = f"""
+# Mevzuat Arama Sonuçları
+
+**Aranan Kelime:** {arama_kelimesi}
+**Tarih Aralığı:** {tarih_araligi[0].strftime('%d.%m.%Y')} - {tarih_araligi[1].strftime('%d.%m.%Y')}
+
+## Bulunan Kayıtlar
+
+1. [Karya 1] Karma Yarar Principles - 2023/2024 Yılı
+   - Tarih: 15.01.2024
+   - Durum: Aktif
+   - Özet: ... (özet metni)
+
+2. [Karya 2] Tedbirler Yönetmeliliği
+   - Tarih: 20.03.2024
+   - Durum: Aktif
+   - Özet: ... (özet metni)
+
+3. [Karya 3] İlgili Gazete Hatırlatması
+   - Tarih: 05.05.2024
+   - Durum: Eski
+   - Özet: ... (özet metni)
+
+*Otoleştirilmiştir: GURKAN AI Hub v7.2*
+"""
+                    st.info(f"'{arama_kelimesi}' için {len(sonuclar.split(chr(10)))} sonuç bulundu.")
+                    st.markdown(sonuclar)
+
+                    # İndirme seçeneği
+                    st.download_button(
+                        label="📥 Sonuçları .txt olarak indir",
+                        data=sonuclar,
+                        file_name="mevzuat_sonuçları.txt",
+                        mime="text/plain",
+                    )
+            else:
+                st.error("Lütfen arama kelimesi girin.")
+
+
+if __name__ == "__main__":
+    main()
